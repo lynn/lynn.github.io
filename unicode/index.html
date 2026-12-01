@@ -1,0 +1,923 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Inspect Unicode code points, encodings, grapheme clusters, bidirectional order, and normalization.">
+  <title>Unicode Inspector</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font: 100%/1.55 system-ui, sans-serif;
+      --border: color-mix(in srgb, CanvasText 22%, Canvas);
+      --surface: color-mix(in srgb, CanvasText 5%, Canvas);
+      --muted: color-mix(in srgb, CanvasText 57%, Canvas);
+      --mono: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: Canvas; color: CanvasText; }
+    main { max-width: 78rem; margin-inline: auto; padding: 2rem clamp(1rem, 4vw, 3rem) 3rem; }
+    h1, h2, p { margin: 0; }
+    h1 { margin-block-end: 1.4rem; font-size: clamp(1.75rem, 4vw, 2.4rem); line-height: 1.2; letter-spacing: -.035em; }
+    h2 { font-size: 1.2rem; line-height: 1.35; }
+    section { margin-block-start: 1.75rem; }
+    label { font-weight: 600; }
+    textarea, select, button { font: inherit; color: inherit; }
+    textarea, select, button { border: 1px solid var(--border); border-radius: .35rem; }
+    textarea { display: block; width: 100%; min-height: 7rem; resize: vertical; margin-block: .35rem .6rem; padding: .65rem .75rem; background: Canvas; }
+    button, select { background: var(--surface); padding: .24rem .65rem; }
+    button { cursor: pointer; }
+    button:hover:not(:disabled) { background: color-mix(in srgb, CanvasText 12%, Canvas); }
+    button:disabled { opacity: .5; cursor: default; }
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    a { color: LinkText; }
+    .toolbar, .heading { display: flex; flex-wrap: wrap; gap: .4rem .65rem; align-items: baseline; }
+    .heading { justify-content: space-between; margin-block-end: .45rem; }
+    .muted { color: var(--muted); font-size: .875rem; }
+    #bidi-status, #copy-status { margin-block: .35rem .6rem; }
+    #bidi-status:empty, #copy-status:empty { display: none; }
+    #exports { margin-block-start: .75rem; }
+    #counts { margin-block-start: .9rem; font-variant-numeric: tabular-nums; }
+    #database { margin-block-start: .75rem; }
+    table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; font-size: .875rem; }
+    th, td { padding: .4rem .65rem; border-block-end: 1px solid var(--border); vertical-align: top; }
+    thead th { position: sticky; top: 0; background: var(--surface); white-space: nowrap; }
+    .point-info { width: 100%; overflow-wrap: anywhere; }
+    .point-name code { font-weight: 600; }
+    .inspection { --line: light-dark(#4c62a3, #a5b8ff); }
+    .inspection thead th { z-index: 1; }
+    .line-heading th {
+      background: color-mix(in srgb, var(--line) 12%, Canvas);
+      border-inline-start: .25rem solid var(--line);
+      text-align: left;
+    }
+    .inspection tbody + tbody .line-heading th { border-block-start: .55rem solid Canvas; }
+    .grapheme-cell {
+      --grapheme-accent: light-dark(#8a28c7, #d495ff);
+      border-inline-start: .5rem solid var(--grapheme-accent);
+      vertical-align: middle;
+    }
+    .grapheme-cell[data-category-group="Z"] { --grapheme-accent: light-dark(#005bc4, #69b4ff); }
+    .grapheme-cell[data-category-group="C"] { --grapheme-accent: light-dark(#ba4800, #ff9a4d); }
+    .grapheme-cell[data-category-group="LN"] { --grapheme-accent: light-dark(#00753d, #54df90); }
+    .grapheme-shaded > td { background: color-mix(in srgb, CanvasText 3%, Canvas); }
+    .number { text-align: right; font-variant-numeric: tabular-nums; }
+    .character-column { text-align: center; }
+    .utf16 { color: var(--muted); }
+    code, .encoding { font: .875rem/1.5 var(--mono); }
+    .encoding { white-space: nowrap; }
+    .encoding.wrap { white-space: normal; overflow-wrap: anywhere; }
+    .character { font-size: 1.2rem; line-height: 1.15; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .character.invisible { font: .85rem var(--mono); color: var(--muted); }
+    .properties { display: flex; flex-wrap: wrap; gap: .25rem .35rem; margin-block-start: .2rem; }
+    .badge { background: var(--surface); color: var(--muted); padding: .06rem .3rem; }
+    .normalization-change { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .45rem; color: var(--muted); }
+    .normalization-change + .normalization-change { margin-block-start: .3rem; }
+    footer { margin-block-start: 2rem; border-block-start: 1px solid var(--border); padding-block-start: .65rem; }
+    @media (max-width: 40rem) {
+      th, td { padding-inline: .4rem; }
+      thead th { white-space: normal; }
+      td.encoding { white-space: normal; overflow-wrap: anywhere; }
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Unicode Inspector</h1>
+  <label for="input">Text to inspect</label>
+  <textarea id="input" rows="4" dir="auto" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Paste or type text"></textarea>
+  <div class="toolbar">
+    <span class="muted">Examples</span>
+    <button type="button" data-example="clusters">Accents &amp; emoji</button>
+    <button type="button" data-example="bidi">Mixed directions</button>
+    <button type="button" data-example="invisible">Invisible characters</button>
+    <button type="button" id="clear" disabled>Clear</button>
+    <label><input id="low-detail" type="checkbox"> Low detail</label>
+  </div>
+  <p id="database" class="muted" role="status">Loading the Unicode character database…</p>
+  <div id="choose-data" hidden>
+    <label for="data-file">Load the accompanying <code>data.json</code></label>
+    <input id="data-file" type="file" accept=".json,application/json">
+  </div>
+  <p id="counts" role="status" hidden></p>
+
+  <div id="results" hidden>
+    <div class="toolbar" id="exports" role="group" aria-label="Copy representations">
+      <span class="muted">Copy</span>
+      <button type="button" data-export="codePoints">U+ code points</button>
+      <button type="button" data-export="utf8">UTF-8 hex</button>
+      <button type="button" data-export="utf16" data-full-detail>UTF-16 hex</button>
+      <button type="button" data-export="javascript">JavaScript literal</button>
+    </div>
+    <div id="copy-status" class="muted" role="status"></div>
+    <textarea id="copy-fallback" aria-label="Text to copy" readonly hidden></textarea>
+
+    <section aria-labelledby="points-title">
+      <div class="heading">
+        <h2 id="points-title">Code points</h2>
+        <div data-full-detail>
+          <label for="direction">Base direction</label>
+          <select id="direction">
+            <option value="auto">Auto</option>
+            <option value="ltr">Left to right</option>
+            <option value="rtl">Right to left</option>
+          </select>
+        </div>
+      </div>
+      <div id="bidi-status" class="muted"></div>
+      <table id="inspection" class="inspection" aria-label="Code points in logical order">
+        <thead><tr>
+          <th scope="col" class="character-column">Grapheme</th>
+          <th scope="col">Index</th><th scope="col">UTF-8</th><th scope="col" class="utf16" data-full-detail>UTF-16</th>
+          <th scope="col" class="character-column">Character</th><th scope="col">Code point</th>
+        </tr></thead>
+      </table>
+    </section>
+  </div>
+
+  <footer class="muted">
+    Text stays in your browser.
+    <a href="https://www.unicode.org/versions/Unicode18.0.0/">Unicode 18.0 data</a> ·
+    <a href="https://www.unicode.org/reports/tr9/">Bidirectional algorithm</a> ·
+    <a href="https://www.unicode.org/reports/tr29/">Text segmentation</a> ·
+    <a href="https://www.unicode.org/reports/tr15/">Normalization</a>
+  </footer>
+</main>
+<script>
+"use strict";
+
+const byId = id => document.getElementById(id);
+const input = byId("input");
+const direction = byId("direction");
+const lowDetail = byId("low-detail");
+const encoder = new TextEncoder();
+const segmenter = typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+  : null;
+const examples = {
+  clusters: "e\u0301 é ﬃ 👩🏽‍💻 🏳️‍⚧️ क्\u200Dष",
+  bidi: "Status: שלום (123)\nالعربية (ABC) ١٢٣\nA \u2067עברית 42\u2069 B",
+  invisible: "A\u00A0B\tC\u200BD\u200DE\uFE0F\r\nF\u2028G\uFEFF",
+};
+const x9 = new Set(["RLE", "LRE", "RLO", "LRO", "PDF", "BN"]);
+let source = "";
+let points = [];
+let clusters = [];
+let bidiLines = [];
+let database;
+let bidiEngine;
+let bidiFailed = false;
+let renderFrame;
+let editSelection;
+
+function element(tag, value, className) {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  if (className) node.className = className;
+  return node;
+}
+
+function hex(value, width = 4) {
+  return value.toString(16).toUpperCase().padStart(width, "0");
+}
+
+function notation(code) {
+  return "U+" + hex(code);
+}
+
+function codeSequence(text) {
+  return Array.from(text, character => notation(character.codePointAt(0))).join(" ");
+}
+
+function inRange(ranges, code) {
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const row = ranges[middle];
+    if (code < row[0]) high = middle;
+    else if (code > row[1]) low = middle + 1;
+    else return row;
+  }
+  return undefined;
+}
+
+function property(ranges, code, fallback) {
+  return inRange(ranges, code)?.[2] ?? fallback;
+}
+
+function utf16Units(text) {
+  const units = [];
+  for (let i = 0; i < text.length; i++) units.push(hex(text.charCodeAt(i)));
+  return units.join(" ");
+}
+
+function utf8Bytes(text) {
+  return Array.from(encoder.encode(text), byte => hex(byte, 2)).join(" ");
+}
+
+function surrogate(code) {
+  return code >= 0xD800 && code <= 0xDFFF;
+}
+
+function isInvisible(character) {
+  const code = character.codePointAt(0);
+  if (!database) return /[\p{White_Space}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(character);
+  return Boolean(inRange(database.properties.White_Space, code) ||
+    inRange(database.properties.Default_Ignorable_Code_Point, code) ||
+    property(database.categories, code, "Cn") === "Cc");
+}
+
+const controlSymbols = new Map([
+  [0x09, "⇥"], [0x0A, "␊"], [0x0D, "␍"], [0x20, "␠"], [0x7F, "␡"],
+  [0xA0, "NBSP"], [0x2028, "LS"], [0x2029, "PS"],
+]);
+
+function characterCell(text, isolated = false) {
+  const characters = Array.from(text);
+  const invisible = characters.every(character => isInvisible(character) || surrogate(character.codePointAt(0)));
+  if (invisible) {
+    const symbols = characters.map(character => {
+      const code = character.codePointAt(0);
+      return controlSymbols.get(code) ?? (code < 0x20 ? String.fromCodePoint(0x2400 + code) : notation(code));
+    });
+    return element("span", symbols.join(" "), "character invisible");
+  }
+  const mark = /^\p{Mark}/u.test(text);
+  const span = element("bdi", mark ? "◌" + text : text, "character");
+  if (isolated && direction.value !== "auto") span.dir = direction.value;
+  return span;
+}
+
+function inspect(text) {
+  const entries = [];
+  let offset = 0;
+  let byteOffset = 0;
+  let invalid = 0;
+  for (const character of text) {
+    const code = character.codePointAt(0);
+    const unpaired = surrogate(code);
+    const entry = { character, code, offset, byteOffset, unpaired };
+    entries.push(entry);
+    offset += character.length;
+    if (unpaired) invalid++;
+    byteOffset += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return { entries, byteCount: byteOffset, invalid };
+}
+
+const graphemeControls = new Set(["Control", "CR", "LF"]);
+const extendsCluster = new Set(["Extend", "ZWJ", "SpacingMark"]);
+const followsHangulL = new Set(["L", "V", "LV", "LVT"]);
+
+function graphemeBoundary(previous, current, indicLinker, emojiJoiner, regionalCount) {
+  const before = previous.breakType;
+  const after = current.breakType;
+  if (before === "CR" && after === "LF") return false;
+  if (graphemeControls.has(before) || graphemeControls.has(after)) return true;
+  if (before === "L" && followsHangulL.has(after)) return false;
+  if ((before === "LV" || before === "V") && (after === "V" || after === "T")) return false;
+  if ((before === "LVT" || before === "T") && after === "T") return false;
+  if (extendsCluster.has(after) || before === "Prepend") return false;
+  if (indicLinker && current.indic === "Consonant") return false;
+  if (emojiJoiner && current.pictographic) return false;
+  if (regionalCount % 2 && after === "Regional_Indicator") return false;
+  return true;
+}
+
+function graphemes(text, entries) {
+  const result = [];
+  if (!database) {
+    if (!segmenter) return result;
+    let first = 0;
+    for (const item of segmenter.segment(text)) {
+      let size = 0;
+      for (const character of item.segment) size++;
+      result.push({ text: item.segment, first, size });
+      first += size;
+    }
+    return result;
+  }
+  if (!entries.length) return result;
+
+  // UAX #29, extended grapheme clusters. Keep the left context for GB9c, GB11, and GB12/13.
+  let first = 0;
+  let previous;
+  let indicLinker = false;
+  let emojiPrefix = false;
+  let emojiJoiner = false;
+  let regionalCount = 0;
+  for (let index = 0; index < entries.length; index++) {
+    const { code, offset } = entries[index];
+    const current = {
+      breakType: property(database.graphemeBreaks, code, "Other"),
+      indic: property(database.indicBreaks, code, "None"),
+      pictographic: Boolean(inRange(database.properties.Extended_Pictographic, code)),
+    };
+    if (previous && graphemeBoundary(previous, current, indicLinker, emojiJoiner, regionalCount)) {
+      result.push({ text: text.slice(entries[first].offset, offset), first, size: index - first });
+      first = index;
+    }
+    indicLinker = current.indic === "Linker" || (current.indic === "Extend" && indicLinker);
+    emojiJoiner = current.breakType === "ZWJ" && emojiPrefix;
+    emojiPrefix = current.pictographic || (current.breakType === "Extend" && emojiPrefix);
+    regionalCount = current.breakType === "Regional_Indicator" ? regionalCount + 1 : 0;
+    previous = current;
+  }
+  result.push({ text: text.slice(entries[first].offset), first, size: entries.length - first });
+  return result;
+}
+
+function displayText(text) {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+// The textarea displays CR, LF, and CRLF alike. Map its UTF-16 offsets back to the pasted text.
+function sourceOffset(text, offset) {
+  if (!text.includes("\r\n")) return offset;
+  let original = 0;
+  for (let display = 0; display < offset; display++, original++) {
+    if (text[original] === "\r" && text[original + 1] === "\n") original++;
+  }
+  return original;
+}
+
+function setText(text, caret) {
+  source = text;
+  input.value = displayText(text);
+  if (caret !== undefined) input.setSelectionRange(caret, caret);
+  editSelection = undefined;
+  queueRender();
+}
+
+input.addEventListener("paste", event => {
+  if (!event.clipboardData?.types.includes("text/plain")) return;
+  const pasted = event.clipboardData.getData("text/plain");
+  // Let ordinary pastes use the browser's native editing and undo.
+  if (event.isTrusted && !pasted.includes("\r")) return;
+  event.preventDefault();
+  const start = sourceOffset(source, input.selectionStart);
+  const end = sourceOffset(source, input.selectionEnd);
+  const before = source.slice(0, start) + pasted;
+  setText(before + source.slice(end), displayText(before).length);
+});
+
+input.addEventListener("beforeinput", event => {
+  editSelection = { start: input.selectionStart, end: input.selectionEnd, type: event.inputType };
+});
+
+input.addEventListener("input", () => {
+  const oldDisplay = displayText(source);
+  const nextDisplay = input.value;
+  if (oldDisplay !== nextDisplay) {
+    const length = Math.min(oldDisplay.length, nextDisplay.length);
+    const selection = editSelection;
+    let start = 0;
+    const maxPrefix = selection?.type.startsWith("delete") && selection.start === selection.end
+      ? Math.min(selection.start, input.selectionStart)
+      : selection?.type === "historyUndo" || selection?.type === "historyRedo"
+        ? length
+        : (selection?.start ?? length);
+    while (start < length && start < maxPrefix && oldDisplay[start] === nextDisplay[start]) start++;
+    let oldEnd = oldDisplay.length;
+    let newEnd = nextDisplay.length;
+    const minSuffix = selection?.type.startsWith("insert") ? selection.end : start;
+    while (oldEnd > start && newEnd > start && oldEnd > minSuffix &&
+      oldDisplay[oldEnd - 1] === nextDisplay[newEnd - 1]) {
+      oldEnd--;
+      newEnd--;
+    }
+    const before = source.slice(0, sourceOffset(source, start)) + nextDisplay.slice(start, newEnd);
+    source = before + source.slice(sourceOffset(source, oldEnd));
+    // An edit can bring a stored CR and LF together into one displayed line break.
+    if (displayText(source) !== nextDisplay) setText(source, displayText(before).length);
+  }
+  editSelection = undefined;
+  queueRender();
+});
+
+for (const button of document.querySelectorAll("[data-example]")) {
+  button.addEventListener("click", () => {
+    setText(examples[button.dataset.example]);
+    input.focus();
+  });
+}
+byId("clear").addEventListener("click", () => {
+  setText("");
+  input.focus();
+});
+direction.addEventListener("change", queueRender);
+lowDetail.addEventListener("change", () => {
+  copyStatus.textContent = "";
+  copyFallback.hidden = true;
+  queueRender();
+});
+
+function queueRender() {
+  cancelAnimationFrame(renderFrame);
+  renderFrame = requestAnimationFrame(render);
+}
+
+function unicodeName(code) {
+  const official = property(database.names, code, "").replace("*", hex(code));
+  if (official) return official;
+  if (inRange(database.properties.Noncharacter_Code_Point, code)) return "<noncharacter>";
+  const category = property(database.categories, code, "Cn");
+  return ({ Cc: "<control>", Cn: "<unassigned>", Co: "<private use>", Cs: "<unpaired surrogate>" })[category] ?? "—";
+}
+
+function characterProperties(entry) {
+  const labels = {
+    Bidi_Control: "Bidi control",
+    Default_Ignorable_Code_Point: "Default ignorable",
+    Join_Control: "Join control",
+    Noncharacter_Code_Point: "Noncharacter",
+    Variation_Selector: "Variation selector",
+    White_Space: "Whitespace",
+  };
+  const flags = Object.entries(labels)
+    .filter(([key]) => !lowDetail.checked || key !== "Bidi_Control")
+    .filter(([key]) => inRange(database.properties[key], entry.code))
+    .map(([, label]) => label);
+  if (entry.level % 2 === 1 && mirroredCodes.has(entry.code)) {
+    const other = database.mirrors[entry.code];
+    flags.push(other === undefined ? "Mirrored glyph" : "Mirrored as " + notation(other));
+  }
+  return flags;
+}
+
+function badge(text, title) {
+  const label = element("span", text, "badge");
+  if (title) label.title = title;
+  return label;
+}
+
+function metadataCell(entry) {
+  const { code } = entry;
+  const name = database ? unicodeName(code) : "";
+  const cell = element("td", undefined, "point-info");
+  const heading = element("div", undefined, "point-name");
+  heading.append(element("code", notation(code)));
+  if (name) heading.append(" " + name);
+  cell.append(heading);
+  if (!database) return cell;
+
+  const category = property(database.categories, code, "Cn");
+  const script = property(database.scripts, code, "Unknown").replaceAll("_", " ");
+  const block = property(database.blocks, code, "No block");
+  const properties = element("div", undefined, "properties");
+  properties.append(
+    badge(category, database.categoryLabels[category]),
+    badge(script + " (" + block + ")"),
+  );
+  if (!lowDetail.checked) {
+    const bidiClass = characterClass(code);
+    properties.append(badge("bidi " + bidiClass, database.bidiLabels[bidiClass]));
+    if (entry.removed) {
+      properties.append(badge("×", "Removed by bidi rule X9"));
+    } else if (entry.level !== undefined) {
+      properties.append(badge("level " + entry.level));
+    }
+    const combining = property(database.combining, code, 0);
+    if (combining) {
+      properties.append(badge("CCC " + combining, "Canonical combining class"));
+    }
+  }
+  for (const flag of characterProperties(entry)) properties.append(badge(flag));
+  cell.append(properties);
+  return cell;
+}
+
+function appendCell(row, value, className) {
+  const cell = element("td", undefined, className);
+  cell.append(value);
+  row.append(cell);
+  return cell;
+}
+
+function pointRow(entry, index) {
+  const row = element("tr");
+  const indexCell = appendCell(row, index.toString(), "number");
+  indexCell.title = "UTF-8 byte offset " + (entry.invalidOffset ? "—" : entry.byteOffset);
+  appendCell(row, entry.unpaired ? "Invalid" : utf8Bytes(entry.character), "encoding");
+  if (!lowDetail.checked) {
+    indexCell.title += " · UTF-16 code unit offset " + entry.offset;
+    appendCell(row, utf16Units(entry.character), "encoding utf16");
+  }
+  appendCell(row, characterCell(entry.character), "character-column");
+  row.append(metadataCell(entry));
+  return row;
+}
+
+function graphemeCategoryGroup({ code, character }) {
+  const category = database ? property(database.categories, code, "Cn")[0] : null;
+  if (category ? category === "Z" : /\p{Z}/u.test(character)) return "Z";
+  if (category ? category === "C" : /\p{C}/u.test(character)) return "C";
+  if (category ? category === "L" || category === "N" : /[\p{L}\p{N}]/u.test(character)) return "LN";
+  return "other";
+}
+
+function renderPoints() {
+  const table = byId("inspection");
+  const bodies = document.createDocumentFragment();
+  let clusterIndex = 0;
+  let lineIndex = 0;
+  let body;
+  let normalization;
+  for (let index = 0; index < points.length; index++) {
+    const line = bidiLines[lineIndex];
+    if (index === 0 || index === line?.first) {
+      body = element("tbody");
+      if (line) body.append(bidiRow(line));
+      bodies.append(body);
+    }
+
+    const cluster = clusters[clusterIndex];
+    const shaded = clusterIndex % 2 === 1;
+    const row = pointRow(points[index], index);
+    if (shaded) row.classList.add("grapheme-shaded");
+    if (index === cluster?.first) {
+      normalization = lowDetail.checked ? null : normalizationRow(cluster.text);
+      const cell = element("td", undefined, "grapheme-cell character-column");
+      cell.dataset.categoryGroup = graphemeCategoryGroup(points[index]);
+      cell.rowSpan = cluster.size + (normalization ? 1 : 0);
+      cell.append(characterCell(cluster.text, true));
+      row.prepend(cell);
+    } else if (!clusters.length) {
+      row.prepend(element("td"));
+    }
+    body.append(row);
+    if (cluster && index + 1 === cluster.first + cluster.size) {
+      if (normalization) {
+        if (shaded) normalization.classList.add("grapheme-shaded");
+        body.append(normalization);
+      }
+      clusterIndex++;
+    }
+    if (index + 1 === line?.end) lineIndex++;
+  }
+  while (table.tBodies.length) table.tBodies[0].remove();
+  table.append(bodies);
+}
+
+let mirroredCodes = new Set();
+
+function characterClassIndex(code) {
+  return property(database.bidi, code, 0);
+}
+
+function characterClass(code) {
+  return database.bidiClasses[characterClassIndex(code)];
+}
+
+function levelsFor(text, base, splitLines = true) {
+  const { allocate, release, analyze, memory } = bidiEngine;
+  const length = text.length;
+  const pointer = allocate(length);
+  try {
+    const units = new Uint16Array(memory.buffer, pointer, length);
+    let offset = 0;
+    for (const character of text) {
+      // A private-use scalar supplies Bidi_Class=L for a lone UTF-16 surrogate.
+      if (surrogate(character.codePointAt(0))) {
+        units[offset++] = 0xE000;
+      } else {
+        for (let i = 0; i < character.length; i++) units[offset++] = character.charCodeAt(i);
+      }
+    }
+    const paragraphLevel = analyze(pointer, length, base, splitLines);
+    return {
+      paragraphLevel,
+      levels: new Uint16Array(memory.buffer, pointer, length).slice(),
+    };
+  } finally {
+    release(pointer, length);
+  }
+}
+
+function computeBidi() {
+  const lines = [];
+  let start = 0;
+  let paragraph = 0;
+  const base = { auto: -1, ltr: 0, rtl: 1 }[direction.value];
+  for (let end = 1; end <= points.length; end++) {
+    const last = points[end - 1];
+    const hasCRLF = last.code === 0x0D && points[end]?.code === 0x0A;
+    if (end < points.length && (characterClass(last.code) !== "B" || hasCRLF)) continue;
+    const first = points[start].offset;
+    const text = source.slice(first, last.offset + last.character.length);
+    const { levels, paragraphLevel } = levelsFor(text, base);
+    let line = 1;
+    let lineStart = start;
+    paragraph++;
+    for (let index = start; index < end; index++) {
+      const entry = points[index];
+      entry.removed = x9.has(characterClass(entry.code));
+      entry.level = levels[entry.offset - first];
+      if (entry.code === 0x2028 || index + 1 === end) {
+        lines.push({ paragraph, paragraphLevel, line, first: lineStart, end: index + 1 });
+        line++;
+        lineStart = index + 1;
+      }
+    }
+    start = end;
+  }
+  return lines;
+}
+
+function bidiRow({ paragraph, paragraphLevel, line }) {
+  const row = element("tr", undefined, "line-heading");
+  const base = paragraphLevel === 0 ? "LTR" : "RTL";
+  const cell = element("th", "Paragraph " + paragraph + ", line " + line + " · " + base + " base");
+  cell.scope = "rowgroup";
+  cell.colSpan = 6;
+  row.append(cell);
+  return row;
+}
+
+const forms = ["NFC", "NFD", "NFKC", "NFKD"];
+const copyStatus = byId("copy-status");
+const copyFallback = byId("copy-fallback");
+
+async function copy(value, label) {
+  copyFallback.hidden = true;
+  try {
+    await navigator.clipboard.writeText(value);
+    copyStatus.textContent = label + " copied.";
+  } catch {
+    copyFallback.value = value;
+    copyFallback.hidden = false;
+    copyFallback.focus();
+    copyFallback.select();
+    copyStatus.textContent = "Use your browser’s copy command to copy the selected text.";
+  }
+}
+
+// UAX #15 and the core specification's algorithmic Hangul decomposition.
+const hangul = {
+  syllable: 0xAC00, leading: 0x1100, vowel: 0x1161, trailing: 0x11A7,
+  leadingCount: 19, vowelCount: 21, trailingCount: 28,
+};
+const vowelsAndTrails = hangul.vowelCount * hangul.trailingCount;
+const syllableCount = hangul.leadingCount * vowelsAndTrails;
+
+function combiningClass(code) {
+  return property(database.combining, code, 0);
+}
+
+function decompose(text, compatibility) {
+  const result = [];
+  const marks = [];
+  let lastClass = 0;
+  let outOfOrder = false;
+
+  function flushMarks() {
+    if (outOfOrder) marks.sort((a, b) => a[1] - b[1]);
+    for (const [code] of marks) result.push(code);
+    marks.length = 0;
+    lastClass = 0;
+    outOfOrder = false;
+  }
+
+  function append(code) {
+    const cls = combiningClass(code);
+    if (cls) {
+      marks.push([code, cls]);
+      outOfOrder ||= cls < lastClass;
+      lastClass = cls;
+    } else {
+      if (marks.length) flushMarks();
+      result.push(code);
+    }
+  }
+
+  function expand(code) {
+    const syllableIndex = code - hangul.syllable;
+    if (syllableIndex >= 0 && syllableIndex < syllableCount) {
+      append(hangul.leading + Math.floor(syllableIndex / vowelsAndTrails));
+      append(hangul.vowel + Math.floor(syllableIndex / hangul.trailingCount) % hangul.vowelCount);
+      const trailingIndex = syllableIndex % hangul.trailingCount;
+      if (trailingIndex) append(hangul.trailing + trailingIndex);
+      return;
+    }
+    const mapping = database.decompositions[code];
+    if (mapping && (compatibility || !mapping[0])) {
+      for (const component of mapping[1]) expand(component);
+    } else {
+      append(code);
+    }
+  }
+
+  for (const character of text) expand(character.codePointAt(0));
+  if (marks.length) flushMarks();
+  return result;
+}
+
+function composePair(first, second) {
+  const leading = first - hangul.leading;
+  const vowel = second - hangul.vowel;
+  if (leading >= 0 && leading < hangul.leadingCount && vowel >= 0 && vowel < hangul.vowelCount) {
+    return hangul.syllable + leading * vowelsAndTrails + vowel * hangul.trailingCount;
+  }
+  const syllable = first - hangul.syllable;
+  const trailing = second - hangul.trailing;
+  if (syllable >= 0 && syllable < syllableCount && syllable % hangul.trailingCount === 0 &&
+    trailing > 0 && trailing < hangul.trailingCount) {
+    return first + trailing;
+  }
+  return database.compositions[first]?.[second];
+}
+
+function compose(decomposed) {
+  const composed = [];
+  let starter = -1;
+  let previousClass = 0;
+  for (const code of decomposed) {
+    const cls = combiningClass(code);
+    if (starter !== -1 && (previousClass < cls || previousClass === 0)) {
+      const combined = composePair(composed[starter], code);
+      if (combined !== undefined) {
+        composed[starter] = combined;
+        continue;
+      }
+    }
+    if (cls === 0) starter = composed.length;
+    composed.push(code);
+    previousClass = cls;
+  }
+  return composed;
+}
+
+function fromCodePoints(codes) {
+  const parts = [];
+  for (let start = 0; start < codes.length; start += 4096) {
+    parts.push(String.fromCodePoint(...codes.slice(start, start + 4096)));
+  }
+  return parts.join("");
+}
+
+function normalizeForms(text) {
+  if (!database) {
+    return forms.map(form => text.normalize(form));
+  }
+  const canonical = decompose(text, false);
+  const compatible = decompose(text, true);
+  return [compose(canonical), canonical, compose(compatible), compatible].map(fromCodePoints);
+}
+
+function normalizationRow(text) {
+  if (/^[\x00-\x7F]*$/.test(text)) return null;
+  const changes = new Map();
+  for (const [index, normalized] of normalizeForms(text).entries()) {
+    if (normalized === text) continue;
+    if (!changes.has(normalized)) changes.set(normalized, []);
+    changes.get(normalized).push(forms[index]);
+  }
+  if (!changes.size) return null;
+
+  const row = element("tr");
+  const cell = element("td");
+  cell.colSpan = 5;
+  for (const [normalized, formNames] of changes) {
+    const result = element("div", undefined, "normalization-change");
+    for (const form of formNames) result.append(badge(form));
+    result.append(characterCell(normalized, true), element("code", codeSequence(normalized), "encoding wrap"));
+    cell.append(result);
+  }
+  row.append(cell);
+  return row;
+}
+
+function javascriptLiteral(text) {
+  const escaped = [];
+  for (let i = 0; i < text.length; i++) escaped.push("\\u" + hex(text.charCodeAt(i)));
+  return '"' + escaped.join("") + '"';
+}
+
+const exporters = {
+  codePoints: codeSequence,
+  utf8: utf8Bytes,
+  utf16: utf16Units,
+  javascript: javascriptLiteral,
+};
+
+for (const button of byId("exports").querySelectorAll("button")) {
+  button.addEventListener("click", () => copy(exporters[button.dataset.export](source), button.textContent));
+}
+
+let lastRenderedSource;
+function render() {
+  for (const control of document.querySelectorAll("[data-full-detail]")) {
+    control.hidden = lowDetail.checked;
+  }
+  if (source !== lastRenderedSource) {
+    copyStatus.textContent = "";
+    copyFallback.hidden = true;
+    lastRenderedSource = source;
+  }
+  const empty = !source.length;
+  byId("results").hidden = empty;
+  byId("counts").hidden = empty;
+  byId("clear").disabled = empty;
+  if (empty) return;
+
+  const { entries, byteCount, invalid } = inspect(source);
+  points = entries;
+  clusters = graphemes(source, points);
+  let invalidOffset = false;
+  for (const entry of points) {
+    entry.invalidOffset = invalidOffset;
+    invalidOffset ||= entry.unpaired;
+  }
+  const quantity = (number, name) => number.toLocaleString() + " " + name + (number === 1 ? "" : "s");
+  const counts = [
+    quantity(points.length, "code point"),
+    invalid ? "Invalid UTF-8" : quantity(byteCount, "UTF-8 byte"),
+  ];
+  if (!lowDetail.checked) counts.splice(1, 0, quantity(source.length, "UTF-16 code unit"));
+  if (database || segmenter) counts.splice(1, 0, quantity(clusters.length, "grapheme cluster"));
+  if (invalid) counts.push(quantity(invalid, "unpaired surrogate"));
+  byId("counts").textContent = counts.join(" · ");
+
+  const utf8Button = byId("exports").querySelector('[data-export="utf8"]');
+  utf8Button.disabled = Boolean(invalid);
+  utf8Button.title = invalid ? "Unpaired surrogates have no UTF-8 encoding." : "";
+
+  bidiLines = [];
+  if (!lowDetail.checked && bidiEngine) {
+    try {
+      bidiLines = computeBidi();
+      bidiFailed = false;
+    } catch (error) {
+      bidiFailed = true;
+      console.error(error);
+    }
+  }
+  byId("bidi-status").textContent = !lowDetail.checked && bidiFailed ? "Bidi levels are unavailable." : "";
+  renderPoints();
+}
+
+async function useDatabase(data) {
+  const ranges = ["bidi", "names", "categories", "scripts", "blocks", "combining", "graphemeBreaks", "indicBreaks"];
+  const binaryProperties = ["Bidi_Control", "Default_Ignorable_Code_Point", "Join_Control",
+    "Noncharacter_Code_Point", "Variation_Selector", "White_Space", "Extended_Pictographic"];
+  if (data?.version !== "18.0.0" || !ranges.every(key => Array.isArray(data[key])) ||
+    !binaryProperties.every(key => Array.isArray(data.properties?.[key])) ||
+    !["mirrored", "bidiClasses"].every(key => Array.isArray(data[key])) ||
+    !["categoryLabels", "bidiLabels", "brackets", "mirrors", "decompositions", "compositions"].every(key => data[key]) ||
+    typeof data.bidiEngine?.wasm !== "string") {
+    throw new TypeError("Invalid Unicode 18.0 database");
+  }
+  database = data;
+  mirroredCodes = new Set(data.mirrored);
+  byId("database").hidden = true;
+  byId("choose-data").hidden = true;
+  try {
+    const bytes = Uint8Array.from(atob(data.bidiEngine.wasm), character => character.charCodeAt(0));
+    const { instance } = await WebAssembly.instantiate(bytes, { env: {
+      character_class: characterClassIndex,
+      opening_bracket: code => database.brackets[code] ?? 0,
+    } });
+    bidiEngine = instance.exports;
+  } catch (error) {
+    bidiFailed = true;
+    console.error(error);
+  }
+  queueRender();
+}
+
+function databaseUnavailable(message) {
+  const status = byId("database");
+  status.textContent = message;
+  status.hidden = false;
+  byId("choose-data").hidden = false;
+  queueRender();
+}
+
+byId("data-file").addEventListener("change", async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    await useDatabase(JSON.parse(await file.text()));
+  } catch {
+    databaseUnavailable("That file could not be read as the accompanying Unicode 18.0 data.");
+  }
+});
+
+if (location.protocol === "file:") {
+  databaseUnavailable("Load the local data file to see names, properties, and bidi levels.");
+} else {
+  fetch("./data.json")
+    .then(response => {
+      if (!response.ok) throw new Error("Unicode database request failed");
+      return response.json();
+    })
+    .then(useDatabase)
+    .catch(() => databaseUnavailable("The Unicode database could not be loaded automatically."));
+}
+if (input.value) source = input.value;
+queueRender();
+</script>
+</body>
+</html>
