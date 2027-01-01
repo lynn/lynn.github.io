@@ -199,26 +199,32 @@ body.selbri u u { text-underline-offset: 0.4em; }
 p.bad { color: var(--bad); }
 .q { font-style: italic; }
 
-/* Link and translation buttons in the left margin. The strip covers the whole
-   margin beside the paragraph, so hovering the margin also reveals them. */
+/* In structured mode, reserve italics for each clause's selbri. */
+body.structured .q { font-style: normal; }
+body.structured u { font-style: italic; }
+body.structured .gap { display: block; font-size: 0; }
+body.structured .clause {
+  display: block;
+  padding-left: clamp(0.65rem, 3.5vw, 1.5rem);
+  border-left: 1px solid var(--rule);
+  text-indent: 0;
+}
+
+/* Show actions only for the selected paragraph. */
 section.chapter > p { position: relative; }
 .pa {
+  display: none;
   position: absolute;
-  top: 0; bottom: 0;
-  left: -7rem;
-  width: 7rem;
-  padding: 0.4rem 0.6rem 0 0;
-  display: flex;
-  align-items: flex-start;
+  top: 0;
+  right: 100%;
+  padding-right: 0.6rem;
+  align-items: center;
   justify-content: flex-end;
   gap: 0.15rem;
   text-indent: 0;
   user-select: none;
-  opacity: 0.45;
-  transition: opacity 0.15s;
 }
-@media (hover: hover) { .pa { opacity: 0; } }
-p:hover > .pa, p.focus > .pa, .pa:focus-within, .pa:has(.open) { opacity: 1; }
+p.focus > .pa { display: flex; }
 .pn {
   margin-right: 0.3rem;
   font-size: 0.8rem;
@@ -227,8 +233,7 @@ p:hover > .pa, p.focus > .pa, .pa:focus-within, .pa:has(.open) { opacity: 1; }
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-/* The focused paragraph: the URL target, or the one whose icon was clicked. */
-/* It spans the full width of <main>, which clips the overflow. */
+/* The highlight spans the full width of <main>, which clips the overflow. */
 main { overflow-x: clip; }
 section.chapter > p.focus::before {
   content: "";
@@ -241,46 +246,37 @@ section.chapter > p.focus::before {
 }
 .pa button {
   display: flex;
-  padding: 0.15rem;
+  padding: 0.5rem;
   border: 0;
   background: none;
   color: var(--muted);
   cursor: pointer;
 }
-.pa button:hover, .pa button.open, .pa button.done { color: var(--fg); }
+.pa button:hover, .pa button[aria-expanded="true"], .pa button.done { color: var(--fg); }
 .pa svg {
   width: 1rem; height: 1rem;
   fill: none; stroke: currentColor; stroke-width: 2;
   stroke-linecap: round; stroke-linejoin: round;
 }
-.trpop {
-  position: absolute;
-  inset: auto;
-  margin: 0;
-  width: min(38rem, calc(100vw - 32px));
-  max-height: 70vh;
-  overflow-y: auto;
-  padding: 0.9rem 1.1rem 0.4rem;
-  background: var(--bg);
-  color: var(--fg);
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  box-shadow: 0 2px 6px rgb(0 0 0 / 0.06);
+.translation {
+  margin: 0.9rem 0 1.2rem;
+  scroll-margin-top: 40vh;
+  padding-left: 1rem;
+  border-left: 2px solid var(--rule);
   font-size: 1.05rem;
   line-height: 1.55;
 }
-.trpop p { margin: 0 0 0.6rem; }
-.trpop .tr-fr { font-style: italic; }
-.trpop .tr-en { border-top: 1px solid color-mix(in srgb, var(--rule) 50%, transparent); padding-top: 0.6rem; }
+.translation p { margin: 0 0 0.6rem; }
+.tr-fr { font-style: italic; }
+.tr-fr + .tr-en { border-top: 1px solid var(--rule); padding-top: 0.6rem; }
 
 /* The sidebar is hidden for now; remove the hidden attribute on <nav> to bring it back. */
 nav[hidden] { display: none; }
 nav[hidden] ~ main { margin-left: 0; }
 @media (max-width: 900px) {
-  .pa { left: -16px; width: 16px; padding: 0.35rem 0 0; flex-direction: column; align-items: center; justify-content: flex-start; }
-  .pa button { padding: 0.1rem 0; }
+  .pa { position: static; padding: 0; }
+  .pa button { padding: 0.75rem; }
   .pn { display: none; }
-  .pa svg { width: 0.8rem; height: 0.8rem; }
 }
 </style>
 </head>
@@ -363,22 +359,7 @@ nav[hidden] ~ main { margin-left: 0; }
   });
 })();
 (() => {
-  // Place each translation popover just under its paragraph.
-  document.addEventListener('toggle', (e) => {
-    const pop = e.target;
-    if (!pop.classList || !pop.classList.contains('trpop')) return;
-    const btn = document.querySelector(`[popovertarget="${pop.id}"]`);
-    if (!btn) return;
-    btn.classList.toggle('open', e.newState === 'open');
-    if (e.newState !== 'open') return;
-    const p = btn.closest('p').getBoundingClientRect();
-    const book = document.querySelector('.book').getBoundingClientRect();
-    const left = Math.max(16, Math.min(book.left, window.innerWidth - pop.offsetWidth - 16));
-    pop.style.left = `${left + window.scrollX}px`;
-    pop.style.top = `${p.bottom + window.scrollY + 6}px`;
-  }, true);
-
-  // Focus a paragraph: the URL target, or the one whose icon was clicked.
+  // Select a paragraph by tapping it, tabbing to it, or following its link.
   let focused = null;
   const focus = (p) => {
     if (focused) focused.classList.remove('focus');
@@ -391,9 +372,23 @@ nav[hidden] ~ main { margin-left: 0; }
   };
   window.addEventListener('hashchange', focusHash);
   focusHash();
+  document.addEventListener('focusin', (e) => {
+    if (e.target.matches('section.chapter > p:focus-visible')) focus(e.target);
+  });
   document.addEventListener('click', (e) => {
-    const btn = e.target.closest && e.target.closest('.pa button');
-    if (btn) focus(btn.closest('p'));
+    const btn = e.target.closest('.tr');
+    if (btn) {
+      const translation = document.getElementById(btn.getAttribute('aria-controls'));
+      translation.hidden = !translation.hidden;
+      btn.setAttribute('aria-expanded', String(!translation.hidden));
+      if (!translation.hidden) translation.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (e.target.closest('.pa') || !window.getSelection().isCollapsed) return;
+    const translation = e.target.closest('.translation');
+    if (translation) return focus(translation.previousElementSibling);
+    const p = e.target.closest('section.chapter > p');
+    focus(p === focused ? null : p);
   });
 
   // Copy a link to the paragraph, briefly showing a check mark.

@@ -5,11 +5,9 @@
 //
 // Every Lojban paragraph is parsed with camxes (camxes.js, built from
 // grammar/camxes-beta.peg). From the parse:
-//   - the selbri of each bridi_tail_3 is wrapped in <u> (shown when <body> has
-//     class "selbri"; its "selbrisni linji" checkbox is currently disabled),
+//   - clause selbri are marked for italics in structured mode,
 //   - lujvo with certain rafsi get a margin note with their veljvo (see NOTE_RAFSI),
-//   - each subsentence is wrapped in [{(⟨ brackets by nesting depth (shown when
-//     the reader ticks "brisni bitmu barna"),
+//   - each subsentence can be indented and/or bracketed by nesting depth,
 //   - quoted text (zo X, lu ... li'u, and paragraphs starting with "—") gets a
 //     <span class="q"> background, except for sei clauses inside quotes,
 //   - paragraphs that fail to parse get class="bad", with the parser's error
@@ -114,22 +112,31 @@ function children(node) {
 }
 
 // Analyzes a paragraph. Returns:
-//   ul:     [start, end) spans to underline (selbri of bridi_tail_3),
+//   predicates: [start, end, isSelbri] spans in parse-tree pre-order,
 //   paints: [start, end, quoted] spans in parse-tree pre-order, so that later
 //           (inner) ones override earlier (outer) ones,
 //   subs:   [start, end, nesting] spans of subsentences,
 //   lujvo:  [start, end] spans of lujvo,
-//   error:  the parse error, if any (ul and paints are then empty).
 // Offsets are into the parser input; see analyze() for the mapping back.
 function walk(tree, input) {
-  const ul = [], paints = [], subs = [], lujvo = [];
+  const predicates = [], paints = [], subs = [], lujvo = [];
   const visit = (node, nesting) => {
     if (!Array.isArray(node)) return;
-    if (node[0] === 'bridi_tail_3') {
-      const sel = children(node).map(tag).find((t) => t && t.name === 'selbri');
-      if (sel) ul.push([sel.start, sel.end]);
-    }
     const t = tag(node);
+    // An embedded sentence or aside can occur inside an outer selbri.
+    // Clear the outer marking before painting the inner predicate.
+    if (t && ['subsentence', 'text', 'free'].includes(t.name)) {
+      predicates.push([t.start, t.end, false]);
+    }
+    if (node[0] === 'bridi_tail_3' || t?.name === 'free') {
+      const kids = children(node).map(tag).filter(Boolean);
+      const sei = kids[0]?.name === 'SEI_clause';
+      if (sei) paints.push([t.start, t.end, false]);
+      if (sei || node[0] === 'bridi_tail_3') {
+        const sel = kids.find((k) => k.name === 'selbri');
+        if (sel) predicates.push([sel.start, sel.end, true]);
+      }
+    }
     if (t && t.name === 'subsentence') subs.push([t.start, t.end, nesting++]);
     if (t && t.name === 'lujvo') lujvo.push([t.start, t.end]);
     if (t && t.name === 'sumti_6') {
@@ -144,14 +151,11 @@ function walk(tree, input) {
         const body = kids.find((k) => k.name === 'text');
         if (body) paints.push([first.end, body.end, true]);
       }
-    } else if (t && t.name === 'free') {
-      const first = children(node).map(tag).find(Boolean);
-      if (first && first.name === 'SEI_clause') paints.push([t.start, t.end, false]);
     }
     for (const c of node) visit(c, nesting);
   };
   visit(tree, 0);
-  return { ul, paints, subs, lujvo };
+  return { predicates, paints, subs, lujvo };
 }
 
 const isDialogue = (text) => text.startsWith('— ');
@@ -160,7 +164,7 @@ function analyze(text) {
   const { input, map } = preprocess(text);
   const n = text.length;
   const quoted = new Array(n).fill(false);
-  const depth = new Array(n).fill(0);
+  const selbri = new Array(n).fill(false);
   const paint = (s, e, v) => { for (let i = s; i < e; i++) quoted[i] = v; };
   // Bracket markup to insert before character i (or at the end, i = n).
   const opens = [], closes = [], notes = [];
@@ -181,7 +185,7 @@ function analyze(text) {
 
   let error = null;
   try {
-    const { ul, paints, subs, lujvo } = walk(camxes.parse(input), input);
+    const { predicates, paints, subs, lujvo } = walk(camxes.parse(input), input);
     for (const [a, b] of lujvo) {
       let s = map[a], e = map[b];
       while (e > s && /[\s.,]/.test(text[e - 1])) e--;
@@ -197,14 +201,16 @@ function analyze(text) {
       if (s === e) continue;
       const [o, c] = BRACKETS[k % BRACKETS.length];
       const id = pairs++;
-      (opens[s] ||= []).push([k, `<span class="br" data-pair="${id}">${o}</span>`]);
+      (opens[s] ||= []).push([k, `<span class="clause"><span class="br" data-pair="${id}">${o}</span>`]);
       (closes[e] ||= []).push([k, `<span class="br" data-pair="${id}">${c}</span>`]);
     }
-    for (const [a, b] of ul) {
+    for (const [a, b, value] of predicates) {
       let s = map[a], e = map[b];
-      while (e > s && /[\s.,]/.test(text[e - 1])) e--;
-      while (s < e && /\s/.test(text[s])) s++;
-      for (let i = s; i < e; i++) depth[i]++;
+      if (value) {
+        while (e > s && /[\s.,«—]/.test(text[e - 1])) e--;
+        while (s < e && /\s/.test(text[s])) s++;
+      }
+      selbri.fill(value, s, e);
     }
     for (const [a, b, v] of paints) {
       const [s, e] = v ? [map[a], map[b]] : seiSpan(map[a], map[b]);
@@ -239,10 +245,13 @@ function analyze(text) {
     const c = (closes[i] || []).sort((x, y) => y[0] - x[0]).map((x) => x[1]);
     const o = (opens[i] || []).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
     const m = notes[i] || [];
-    if (c.length || o.length || m.length) ins[i] = m.join('') + c.join('') + o.join('');
+    // Keep consecutive closing brackets together on the last indented line.
+    if (c.length || o.length || m.length) {
+      ins[i] = m.join('') + c.join('') + '</span>'.repeat(c.length) + o.join('');
+    }
   }
 
-  return { quoted, depth, ins, error };
+  return { quoted, selbri, ins, error };
 }
 
 // Subsentence brackets, by nesting depth.
@@ -250,24 +259,30 @@ function analyze(text) {
 let pairs = 0;
 const BRACKETS = [['[', ']'], ['{', '}'], ['(', ')'], ['⟨', '⟩']];
 
-// Renders text with quoted runs in <span class="q">, underline depth as
-// nested <u>s inside them, and ins[i] (bracket markup) before character i.
-function renderText(text, quoted, depth, ins) {
-  // Wider gap before each new sentence: " .i" → marker (same length, so offsets hold),
-  // emitted as two NBSPs below.
-  text = text.replace(/ (?=\.i(?![a-z'.]))/g, '\u2002');
+// Keep quote and selbri markup inside clause boundaries, even when a
+// quotation begins or ends partway through a clause.
+function renderText(text, { quoted, selbri, ins }) {
+  // Keep the original sentence spacing in prose. In structured mode the
+  // gap starts a new line, except right after a dialogue's opening dash.
+  const gaps = [];
+  for (const m of text.matchAll(/ \.i(?![aeiouy'])/g)) {
+    const i = m.index;
+    const space = /[a-z'.]/.test(text[i + 3] || '') ? ' ' : '&nbsp;&nbsp;';
+    gaps[i] = i === 1 && isDialogue(text) ? space : `<span class="gap">${space}</span>`;
+  }
   let html = '';
   const n = text.length;
   for (let i = 0; i < n; ) {
-    let j = i; while (j < n && quoted[j] === quoted[i]) j++;
-    let inner = '';
-    for (let k = i; k < j; ) {
-      let l = k + 1; while (l < j && depth[l] === depth[k] && !ins[l]) l++;
-      const d = depth[k];
-      inner += (ins[k] || '') + '<u>'.repeat(d) + esc(text.slice(k, l)).replace(/\u2002/g, '&nbsp;&nbsp;') + '</u>'.repeat(d);
-      k = l;
+    html += ins[i] || '';
+    if (gaps[i]) {
+      html += gaps[i++];
+      continue;
     }
-    html += quoted[i] ? `<span class="q">${inner}</span>` : inner;
+    let j = i + 1;
+    while (j < n && !ins[j] && !gaps[j] && quoted[j] === quoted[i] && selbri[j] === selbri[i]) j++;
+    let run = esc(text.slice(i, j));
+    if (selbri[i]) run = `<u>${run}</u>`;
+    html += quoted[i] ? `<span class="q">${run}</span>` : run;
     i = j;
   }
   return html + (ins[n] || '');
@@ -293,6 +308,7 @@ let parsed = 0, failed = 0;
 const OPTIONS = `<div class="opts">
 <!-- <label><input type="checkbox" data-class="selbri"> selbrisni linji</label> -->
 <label><input type="checkbox" data-class="subs"> brisni bitmu barna</label>
+<label><input type="checkbox" data-class="structured"> bridi stura</label>
 </div>`;
 const closeHeader = () => { if (inHeader) body.push(OPTIONS, '</header>'); inHeader = false; };
 // Escapes text, turning [text](url) into links.
@@ -309,26 +325,22 @@ const closeSection = () => { if (inSection) body.push('</section>'); inSection =
 // French original and English translation per paragraph (see align/align.py).
 const translations = JSON.parse(read('translations.json'));
 let chapter = -1, para = 0, trCount = 0, chapterId = '';
-// Returns [id, actions, popover] for the current paragraph: an anchor id, the
-// link and translation buttons in its left margin, and the translation popover.
 const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
-const paraActions = () => {
+const paragraph = (attrs, text) => {
+  if (!inSection) return `<p${attrs}>${text}</p>`;
   const k = para++;
   const id = `${chapterId}-${k + 1}`;
   const num = `<span class="pn">(${chapterId}.${k + 1})</span>`;
   const link = `<button class="pl" data-id="${id}" aria-label="ponse lo judri">${icon('link')}</button>`;
   const t = (translations[chapter] || [])[k];
-  if (!t) return [id, `<span class="pa">${num}${link}</span>`, ''];
+  const toggle = t ? `<button class="tr" aria-controls="tr-${id}" aria-expanded="false" aria-label="fanva">${icon('tr')}</button>` : '';
+  const p = `<p id="${id}" tabindex="0"${attrs}>${text}<span class="pa">${num}${link}${toggle}</span></p>`;
+  if (!t) return p;
   trCount++;
   const part = (lang, ps) => ps.length
     ? `<div class="tr-${lang}" lang="${lang}">${ps.map((x) => `<p>${esc(x)}</p>`).join('')}</div>`
     : '';
-  const popId = `tr-${id}`;
-  return [
-    id,
-    `<span class="pa">${num}${link}<button class="tr" popovertarget="${popId}" aria-label="fanva">${icon('tr')}</button></span>`,
-    `<div class="trpop" id="${popId}" popover>${part('fr', t.fr)}${part('en', t.en)}</div>`,
-  ];
+  return p + `<div class="translation" id="tr-${id}" hidden>${part('fr', t.fr)}${part('en', t.en)}</div>`;
 };
 
 for (const b of blocks) {
@@ -351,9 +363,7 @@ for (const b of blocks) {
     const style = m[3] ? ` style="width:${m[3]}"` : '';
     body.push(`<figure><img src="${esc(m[2])}" alt="${esc(m[1])}" loading="lazy"${style}></figure>`);
   } else if ((m = /^\*(.*)\*$/.exec(b))) {
-    const [id, btn, pop] = inSection ? paraActions() : ['', '', ''];
-    const idAttr = id ? ` id="${id}"` : '';
-    body.push(`<p${idAttr} class="${inHeader ? 'byline' : 'sub'}">${btn}${inline(m[1])}</p>${pop}`);
+    body.push(paragraph(` class="${inHeader ? 'byline' : 'sub'}"`, inline(m[1])));
   } else {
     const classes = isDialogue(b) ? ['dlg'] : [];
     const r = analyze(b);
@@ -365,9 +375,7 @@ for (const b of blocks) {
       attrs = ` title="${esc(r.error)}"`;
     }
     const cls = classes.length ? ` class="${classes.join(' ')}"` : '';
-    const [id, btn, pop] = inSection ? paraActions() : ['', '', ''];
-    if (id) attrs = ` id="${id}"` + attrs;
-    body.push(`<p${cls}${attrs}>${btn}${renderText(b, r.quoted, r.depth, r.ins)}</p>${pop}`);
+    body.push(paragraph(cls + attrs, renderText(b, r)));
   }
 }
 closeHeader(); closeSection();
